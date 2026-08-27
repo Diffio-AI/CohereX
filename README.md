@@ -71,7 +71,14 @@ uv sync --extra dev --extra qwen
 
 # Install the optional NeMo forced-alignment backend
 uv sync --extra dev --extra nemo
+
+# Install ModelScope model downloading support
+uv sync --extra dev --extra modelscope
 ```
+
+CPU PyTorch is installed by default. Use `--extra cuda` for the CUDA-enabled
+PyTorch build or `--extra xpu` for the Intel GPU/XPU build. These accelerator
+extras are mutually exclusive.
 
 The project metadata lives in [`pyproject.toml`](/home/nharmon/git/CohereX/pyproject.toml), so you can run `uv` commands directly from the repository root.
 
@@ -79,49 +86,76 @@ The project metadata lives in [`pyproject.toml`](/home/nharmon/git/CohereX/pypro
 
 ## Usage (CLI)
 
-You can run CohereX directly with `uv` from the repository root:
+You can run CohereX directly with `uv` from the repository root. Since `uv run`
+normally synchronizes the environment first, use `--no-sync` to keep the
+currently installed PyTorch build (CPU, CUDA, or XPU) unchanged:
 
 ```bash
-uv run coherex audio.mp3
+uv run --no-sync coherex audio.mp3
 ```
 
 **Common Options:**
 - `--model`: Specify the Cohere model size/version (default: `cohere-transcribe-03-2026`).
+- `--model_source`: Choose `huggingface` (default) or `modelscope` for downloading the Cohere model. Install the optional ModelScope dependency with `uv sync --extra modelscope` before using `modelscope`.
+- `--model_dir`: Specify the cache directory for downloaded model files or a local resolved snapshot directory.
+- `MODELSCOPE_CACHE`: Specify the default ASR model cache directory used by ModelScope when `--model_dir` is not specified.
+- `--device`: Select `cpu`, `cuda`, or `xpu`, optionally followed by a device index (for example, `cuda:1` or `xpu:0`). CUDA is selected by default when available, followed by XPU and then CPU.
+- `--compute_type`: Select `default`, `float16`, `bfloat16`, or `float32`. The default for CUDA and XPU is `float16`.
 - `--vad_method`: Choose the VAD model, e.g., `firered` (default) or `pyannote`.
 - `--language`: Force a specific language code (e.g., `en`). If omitted, language ID will be computed automatically.
 - `--align_backend`: Choose `wav2vec2` (default), `qwen3`, or `nemo_conformer_ctc` for forced alignment.
 - `--align_model`: Specify a custom alignment model. For `qwen3`, the default is `Qwen/Qwen3-ForcedAligner-0.6B`. For `nemo_conformer_ctc`, the default is `nvidia/stt_en_conformer_ctc_large`.
+
+For Intel GPU inference with a PyTorch XPU build, select the XPU device explicitly:
+
+```bash
+uv run --no-sync coherex audio.mp3 --device xpu:0
+```
 
 ### Selecting A Forced-Alignment Backend
 
 Use the default wav2vec2 backend:
 
 ```bash
-uv run coherex audio.mp3
+uv run --no-sync coherex audio.mp3
 ```
+
+To download the ASR model from ModelScope, provide its ModelScope model ID:
+
+```bash
+uv run --no-sync coherex audio.mp3 --model_source modelscope --model <namespace>/<model>
+```
+
+You can set the default ModelScope cache directory on Windows PowerShell:
+
+```powershell
+$env:MODELSCOPE_CACHE="F:\\modelscope-cache"
+```
+
+The Python API accepts the same choice with `load_model(..., model_source="modelscope")`. A local snapshot path passed through `model` or `model_dir` is used directly and does not require a download backend.
 
 Select the Qwen3 backend:
 
 ```bash
-uv run coherex audio.mp3 --align_backend qwen3
+uv run --no-sync coherex audio.mp3 --align_backend qwen3
 ```
 
 Select the NeMo Conformer backend:
 
 ```bash
-uv run coherex audio.mp3 --align_backend nemo_conformer_ctc
+uv run --no-sync coherex audio.mp3 --align_backend nemo_conformer_ctc
 ```
 
 Select the NeMo Conformer backend for English with an explicit language override:
 
 ```bash
-uv run coherex audio.mp3 --language en --align_backend nemo_conformer_ctc
+uv run --no-sync coherex audio.mp3 --language en --align_backend nemo_conformer_ctc
 ```
 
 Select a custom wav2vec2 alignment model:
 
 ```bash
-uv run coherex audio.mp3 \
+uv run --no-sync coherex audio.mp3 \
   --align_backend wav2vec2 \
   --align_model jonatasgrosman/wav2vec2-large-xlsr-53-portuguese
 ```
@@ -129,7 +163,7 @@ uv run coherex audio.mp3 \
 Select a custom Qwen3 aligner checkpoint or local snapshot:
 
 ```bash
-uv run coherex audio.mp3 \
+uv run --no-sync coherex audio.mp3 \
   --align_backend qwen3 \
   --align_model Qwen/Qwen3-ForcedAligner-0.6B
 ```
@@ -137,7 +171,7 @@ uv run coherex audio.mp3 \
 Select the NeMo Conformer backend for a non-English language by passing an explicit NeMo checkpoint:
 
 ```bash
-uv run coherex audio.mp3 \
+uv run --no-sync coherex audio.mp3 \
   --language de \
   --align_backend nemo_conformer_ctc \
   --align_model <your-nemo-conformer-ctc-checkpoint>
@@ -160,13 +194,13 @@ If you want to use NVIDIA NeMo Forced Aligner:
 uv sync --extra dev --extra nemo
 
 # 2. Run CohereX with the NeMo Conformer aligner
-uv run coherex audio.mp3 --language en --align_backend nemo_conformer_ctc
+uv run --no-sync coherex audio.mp3 --language en --align_backend nemo_conformer_ctc
 ```
 
 If the detected or requested language is not English, also pass a compatible NeMo checkpoint:
 
 ```bash
-uv run coherex audio.mp3 \
+uv run --no-sync coherex audio.mp3 \
   --language es \
   --align_backend nemo_conformer_ctc \
   --align_model <spanish-nemo-conformer-ctc-checkpoint>
@@ -198,8 +232,7 @@ import coherex
 # 1. Load the Cohere ASR model with advanced options
 model = coherex.load_model(
     model_name="cohere-transcribe-03-2026",
-    device="cuda", # Use "cuda" for GPU or "cpu" for CPU
-    device_index=0, # Select specific GPU index
+    device="cuda:0", # Use "cuda[:INDEX]" for GPU or "cpu" for CPU
     compute_type="default", # Options: "default", "float16", "bfloat16", "float32"
     language=None, # Set to a language code (e.g. "en") to skip auto-detection
     lid_method="speechbrain", # Language ID method: "speechbrain" or "taltech"

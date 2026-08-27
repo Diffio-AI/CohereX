@@ -21,10 +21,10 @@ def _load_firered_module():
 
     try:
         from fireredvad import FireRedVad, FireRedVadConfig
-    except ImportError as exc:
+    except (ImportError, SyntaxError) as exc:
         raise RuntimeError(
-            "FireRedVAD support requires the local FireRedVAD repo on PYTHONPATH "
-            "and its Python dependencies installed."
+            "FireRedVAD could not be imported. Install a working FireRedVAD checkout "
+            "and its dependencies, or repair/reinstall the fireredvad package."
         ) from exc
 
     return FireRedVad, FireRedVadConfig
@@ -104,9 +104,12 @@ class FireRed(Vad):
             token=token,
         )
 
-        use_gpu = device.type == "cuda"
+        use_gpu = device.type in {"cuda", "xpu"}
         if use_gpu:
-            torch.cuda.set_device(device)
+            if device.type == "cuda":
+                torch.cuda.set_device(device)
+            else:
+                torch.xpu.set_device(device)
 
         config = FireRedVadConfig(
             use_gpu=use_gpu,

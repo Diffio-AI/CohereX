@@ -43,14 +43,33 @@ def _parse_align_backend(value: str) -> str:
     )
 
 
+def _default_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.xpu.is_available():
+        return "xpu"
+    return "cpu"
+
+
+def _parse_device(value: str) -> str:
+    device_type, separator, device_index = value.partition(":")
+    if device_type not in {"cpu", "cuda", "xpu"}:
+        raise argparse.ArgumentTypeError("device must be cpu, cuda, or xpu, optionally followed by :INDEX")
+    if device_type == "cpu" and separator:
+        raise argparse.ArgumentTypeError("cpu does not support a device index")
+    if separator and not (device_index.isascii() and device_index.isdecimal()):
+        raise argparse.ArgumentTypeError("device index must be a non-negative integer")
+    return value
+
+
 def cli():
     parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("audio", nargs="+", type=str, help="audio file(s) to transcribe")
-    parser.add_argument("--model", default="CohereLabs/cohere-transcribe-03-2026", help="Hugging Face model id or local snapshot directory for the Cohere model")
+    parser.add_argument("--model", default="CohereLabs/cohere-transcribe-03-2026", help="model id or local snapshot directory for the Cohere model")
+    parser.add_argument("--model_source", type=str, default="huggingface", choices=["huggingface", "modelscope"], help="source used to download the Cohere model")
     parser.add_argument("--model_cache_only", type=str2bool, default=False, help="If True, only use cached model files from --model_dir")
     parser.add_argument("--model_dir", type=str, default=None, help="cache directory for downloaded model files, or a local resolved snapshot directory")
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="device type to use for inference")
-    parser.add_argument("--device_index", default=0, type=int, help="device index to use for CUDA inference")
+    parser.add_argument("--device", default=_default_device(), type=_parse_device, help="device to use for inference (cpu, cuda[:INDEX], or xpu[:INDEX])")
     parser.add_argument("--batch_size", default=8, type=int, help="preferred batch size for inference")
     parser.add_argument("--compute_type", default="default", type=str, choices=["default", "float16", "bfloat16", "float32"], help="compute type for inference")
     parser.add_argument(

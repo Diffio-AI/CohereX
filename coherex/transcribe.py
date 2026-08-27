@@ -15,13 +15,14 @@ logger = get_logger(__name__)
 
 def transcribe_task(args: dict, parser: argparse.ArgumentParser):
     model_name: str = args.pop("model")
+    model_source: str = args.pop("model_source", "huggingface")
     batch_size: int = args.pop("batch_size")
     model_dir: str = args.pop("model_dir")
     model_cache_only: bool = args.pop("model_cache_only")
     output_dir: str = args.pop("output_dir")
     output_format: str = args.pop("output_format")
     device: str = args.pop("device")
-    device_index: int = args.pop("device_index")
+    device_index: int = args.pop("device_index", 0)
     compute_type: str = args.pop("compute_type")
     verbose: bool = args.pop("verbose")
 
@@ -78,6 +79,7 @@ def transcribe_task(args: dict, parser: argparse.ArgumentParser):
         local_files_only=model_cache_only,
         threads=threads if threads > 0 else 4,
         use_auth_token=hf_token,
+        model_source=model_source,
     )
 
     results = []
@@ -97,6 +99,8 @@ def transcribe_task(args: dict, parser: argparse.ArgumentParser):
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+    if torch.xpu.is_available():
+        torch.xpu.empty_cache()
 
     if not no_align:
         from coherex.alignment import align, load_align_model
