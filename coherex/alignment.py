@@ -5,6 +5,8 @@ C. Max Bain
 import os
 import sys
 import tempfile
+import re
+from itertools import groupby
 from dataclasses import dataclass
 from typing import Iterable, Optional, Union, List
 
@@ -36,6 +38,8 @@ from coherex.schema import (
 import nltk
 from nltk.data import load as nltk_load
 from coherex.log_utils import get_logger
+from coherex.quality import repair_word_timestamps
+from coherex.quality import clean_transcript_segments, find_pause_ranges, find_sentence_ranges
 
 logger = get_logger(__name__)
 
@@ -114,8 +118,8 @@ DEFAULT_ALIGN_MODELS_HF = {
 def _resolve_device(device: Union[str, torch.device], device_index: int = 0) -> torch.device:
     if isinstance(device, torch.device):
         return device
-    if device == "cuda":
-        return torch.device(f"cuda:{device_index}")
+    if device in {"cuda", "xpu"}:
+        return torch.device(f"{device}:{device_index}")
     return torch.device(device)
 
 
@@ -248,8 +252,9 @@ def _group_segments_for_qwen(
 
 def _build_qwen_window_text(segments: List[SingleSegment], model_lang: str) -> str:
     separator = "" if model_lang in LANGUAGES_WITHOUT_SPACES else " "
-    texts = [segment["text"].strip() for segment in segments if segment["text"].strip()]
-    return separator.join(texts)
+    return separator.join(
+        segment["text"].strip() for segment in segments if segment["text"].strip()
+    )
 
 
 def _tokenize_qwen_segment(model, text: str, language_name: str) -> List[str]:
@@ -257,6 +262,67 @@ def _tokenize_qwen_segment(model, text: str, language_name: str) -> List[str]:
         return []
     tokens, _ = model.aligner_processor.encode_timestamp(text, language_name)
     return tokens
+
+
+def _split_qwen_aligned_segment(
+    segment: SingleAlignedSegment,
+) -> List[SingleAlignedSegment]:
+    """Split one aligned segment without changing its word timestamps."""
+    text = segment["text"]
+    ranges = find_sentence_ranges(text)
+    if not segment["words"]:
+        return [segment]
+
+    normalized_text = text.casefold()
+    word_positions = []
+    cursor = 0
+    for word in segment["words"]:
+        value = word["word"].strip()
+        if not value:
+            word_positions.append(cursor)
+            continue
+        position = normalized_text.find(value.casefold(), cursor)
+        if position < 0:
+            return [segment]
+        word_positions.append(position)
+        cursor = position + len(value)
+
+    if len(ranges) == 1:
+        ranges = find_pause_ranges(text, segment["words"], word_positions) or ranges
+
+    sentence_words: List[List[SingleWordSegment]] = [[] for _ in ranges]
+    for word, position in zip(segment["words"], word_positions):
+        for sentence_index, (start, end) in enumerate(ranges):
+            if start <= position < end:
+                sentence_words[sentence_index].append(word)
+                break
+
+    if any(not words for words in sentence_words):
+        return [segment]
+
+    split_segments = []
+    for (start, end), words in zip(ranges, sentence_words):
+        split_segment: SingleAlignedSegment = {
+            "start": words[0]["start"],
+            "end": words[-1]["end"],
+            "text": text[start:end].strip(),
+            "words": words,
+            "chars": segment["chars"],
+        }
+        if "avg_logprob" in segment:
+            split_segment["avg_logprob"] = segment["avg_logprob"]
+        split_segments.append(split_segment)
+    return split_segments
+
+
+def _split_qwen_aligned_segments(
+    segments: List[SingleAlignedSegment],
+) -> List[SingleAlignedSegment]:
+    return [
+        split_segment
+        for segment in segments
+        for split_segment in _split_qwen_aligned_segment(segment)
+    ]
 
 
 def _align_with_qwen3(
@@ -356,6 +422,8 @@ def _align_with_qwen3(
             if "avg_logprob" in segment:
                 aligned_segment["avg_logprob"] = segment["avg_logprob"]
             aligned_segments.append(aligned_segment)
+
+    aligned_segments = _split_qwen_aligned_segments(aligned_segments)
 
     word_segments: List[SingleWordSegment] = []
     for segment in aligned_segments:
@@ -683,6 +751,10 @@ def align(
     Align phoneme recognition predictions to known transcription.
     """
 
+    transcript = list(transcript)
+    align_language = align_model_metadata["language"]
+    transcript = clean_transcript_segments(transcript, align_language)
+
     if not torch.is_tensor(audio):
         if isinstance(audio, str):
             audio = load_audio(audio)
@@ -946,6 +1018,7 @@ def align(
                             w["start"] = _starts.iloc[i]
                         if "end" not in w and pd.notna(_ends.iloc[i]):
                             w["end"] = _ends.iloc[i]
+                repair_word_timestamps(sentence_words, sentence_start, sentence_end)
 
             subsegment = {
                 "text": sentence_text,

@@ -22,15 +22,66 @@ dependencies = [
     "sentencepiece>=0.2.0",
     "soundfile>=0.13.1",
     "textgrid>=1.6.1",
-    "torch~=2.8.0",
-    "torchaudio~=2.8.0",
     "transformers>=4.48.0",
 ]
 
 [project.optional-dependencies]
+cpu = [
+    "torch>=2.8.0",
+    "torchaudio",
+]
+cuda = [
+    "torch>=2.8.0",
+    "torchaudio",
+]
+xpu = [
+    "torch>=2.8.0",
+    "torchaudio",
+    "triton-xpu",
+]
 dev = ["pytest"]
+modelscope = ["modelscope>=1.20.0"]
 qwen = ["qwen-asr>=0.0.6,<0.1.0"]
 nemo = ["nemo-toolkit[core,asr-only,common-only]>=2.5.0,<3.0.0"]
+
+[tool.uv]
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cuda" },
+        { extra = "xpu" },
+    ],
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", marker = "extra != 'cuda' and extra != 'xpu'" },
+    { index = "pytorch-cu128", extra = "cuda" },
+    { index = "pytorch-xpu", extra = "xpu" },
+]
+torchaudio = [
+    { index = "pytorch-cpu", marker = "extra != 'cuda' and extra != 'xpu'" },
+    { index = "pytorch-cu128", extra = "cuda" },
+    { index = "pytorch-xpu", extra = "xpu" },
+]
+triton-xpu = [
+    { index = "pytorch-xpu", extra = "xpu" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-xpu"
+url = "https://download.pytorch.org/whl/xpu"
+explicit = true
 
 [project.scripts]
 coherex = "coherex.__main__:cli"

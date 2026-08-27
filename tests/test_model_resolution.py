@@ -1,4 +1,6 @@
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,6 +90,68 @@ def test_resolve_model_source_downloads_when_snapshot_missing(tmp_path, monkeypa
 
     assert resolved == str(downloaded_snapshot)
     assert calls == [{"cache_dir": str(cache_root), "local_files_only": False, "token": "token"}]
+
+
+def test_resolve_model_source_downloads_from_modelscope(tmp_path, monkeypatch):
+    cache_root = tmp_path / "cache"
+    downloaded_snapshot = tmp_path / "downloaded"
+    downloaded_snapshot.mkdir()
+    calls = []
+
+    def fake_snapshot_download(*args, **kwargs):
+        calls.append((args, kwargs))
+        return str(downloaded_snapshot)
+
+    monkeypatch.setitem(sys.modules, "modelscope", SimpleNamespace(snapshot_download=fake_snapshot_download))
+
+    resolved = _resolve_model_source(
+        model_name="damo/speech_model",
+        download_root=str(cache_root),
+        local_files_only=True,
+        token=None,
+        model_source="modelscope",
+    )
+
+    assert resolved == str(downloaded_snapshot)
+    assert calls == [(("damo/speech_model",), {"cache_dir": str(cache_root), "local_files_only": True})]
+
+
+def test_resolve_model_source_uses_modelscope_cache_environment_variable(tmp_path, monkeypatch):
+    downloaded_snapshot = tmp_path / "downloaded"
+    downloaded_snapshot.mkdir()
+    calls = []
+
+    def fake_snapshot_download(*args, **kwargs):
+        calls.append((args, kwargs))
+        return str(downloaded_snapshot)
+
+    monkeypatch.setenv("MODELSCOPE_CACHE", str(tmp_path / "modelscope-cache"))
+    monkeypatch.setitem(sys.modules, "modelscope", SimpleNamespace(snapshot_download=fake_snapshot_download))
+
+    resolved = _resolve_model_source(
+        model_name="damo/speech_model",
+        download_root=None,
+        local_files_only=False,
+        token=None,
+        model_source="modelscope",
+    )
+
+    assert resolved == str(downloaded_snapshot)
+    assert calls == [(("damo/speech_model",), {
+        "cache_dir": str(tmp_path / "modelscope-cache"),
+        "local_files_only": False,
+    })]
+
+
+def test_resolve_model_source_rejects_unknown_source(tmp_path):
+    with pytest.raises(ValueError, match="Unsupported model_source"):
+        _resolve_model_source(
+            model_name="model",
+            download_root=str(tmp_path),
+            local_files_only=False,
+            token=None,
+            model_source="unknown",
+        )
 
 
 def test_resolve_model_source_raises_clear_error_for_missing_cached_files(tmp_path, monkeypatch):

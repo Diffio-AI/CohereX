@@ -28,6 +28,7 @@ from coherex.modeling_cohere_asr import (
     split_audio_chunks_energy,
 )
 from coherex.processing_cohere_asr import CohereAsrFeatureExtractor, CohereAsrProcessor
+from coherex.quality import clean_hallucination_text
 from coherex.schema import ProgressCallback, SingleSegment, TranscriptionResult
 from coherex.tokenization_cohere_asr import CohereAsrTokenizer
 from coherex.vads.binarize import Binarize
@@ -82,14 +83,14 @@ def find_numeral_symbol_tokens(tokenizer: CohereAsrTokenizer) -> List[int]:
 
 
 def _resolve_device(device: str, device_index: int) -> torch.device:
-    if device == "cuda":
-        return torch.device(f"cuda:{device_index}")
+    if device in {"cuda", "xpu"}:
+        return torch.device(f"{device}:{device_index}")
     return torch.device(device)
 
 
 def _resolve_dtype(compute_type: str, device: torch.device) -> torch.dtype:
     if compute_type == "default":
-        return torch.float16 if device.type == "cuda" else torch.float32
+        return torch.float16 if device.type in {"cuda", "xpu"} else torch.float32
     if compute_type == "float16":
         return torch.float16
     if compute_type == "bfloat16":
@@ -108,7 +109,11 @@ def _resolve_model_source(
     download_root: Optional[str],
     local_files_only: bool,
     token,
+    model_source: str = "huggingface",
 ) -> str:
+    if model_source not in {"huggingface", "modelscope"}:
+        raise ValueError(f"Unsupported model_source: {model_source}")
+
     candidate_paths = []
     if model_name is not None:
         candidate_paths.append(Path(model_name).expanduser())
@@ -123,6 +128,8 @@ def _resolve_model_source(
     cache_dir = None
     if download_root is not None:
         cache_dir = str(Path(download_root).expanduser())
+    elif model_source == "modelscope":
+        cache_dir = os.environ.get("MODELSCOPE_CACHE")
 
     if local_files_only:
         logger.info("Loading cached Cohere model files for %s", model_name)
@@ -130,16 +137,30 @@ def _resolve_model_source(
         logger.info("Resolving Cohere model files for %s", model_name)
 
     try:
-        snapshot_dir = snapshot_download(
-            model_name,
-            cache_dir=cache_dir,
-            local_files_only=local_files_only,
-            token=token,
-        )
+        if model_source == "huggingface":
+            snapshot_dir = snapshot_download(
+                model_name,
+                cache_dir=cache_dir,
+                local_files_only=local_files_only,
+                token=token,
+            )
+        else:
+            try:
+                from modelscope import snapshot_download as modelscope_snapshot_download
+            except ImportError as exc:
+                raise RuntimeError(
+                    "ModelScope support requires the optional dependency. "
+                    "Install it with `pip install modelscope` or `uv sync --extra modelscope`."
+                ) from exc
+            snapshot_dir = modelscope_snapshot_download(
+                model_name,
+                cache_dir=cache_dir,
+                local_files_only=local_files_only,
+            )
     except Exception as exc:
         action = "load cached" if local_files_only else "download"
         raise RuntimeError(
-            f"Unable to {action} Cohere model files for {model_name!r}. "
+            f"Unable to {action} Cohere model files from {model_source} for {model_name!r}. "
             "Pass a local snapshot path with --model, or set --model_dir to a cache directory "
             "or a resolved snapshot directory."
         ) from exc
@@ -337,7 +358,9 @@ class CohereTranscriptionPipeline:
 
         segments: List[SingleSegment] = []
         for idx, (chunk, text) in enumerate(zip(chunks, texts)):
-            text = text.strip()
+            text = clean_hallucination_text(text)
+            if not text:
+                continue
             if verbose:
                 print(f"Transcript: [{round(chunk.start, 3)} --> {round(chunk.end, 3)}] {text}")
             segments.append(
@@ -424,6 +447,8 @@ class CohereTranscriptionPipeline:
                     max_new_tokens=self.max_new_tokens,
                     do_sample=False,
                     num_beams=1,
+                    repetition_penalty=1.05,
+                    no_repeat_ngram_size=3,
                     decoder_start_token_id=int(inputs["decoder_input_ids"][0, 0].item()),
                     use_cache=True,
                     logits_processor=logits_processor,
@@ -471,6 +496,7 @@ def load_model(
     threads: int = 4,
     use_auth_token: Optional[Union[str, bool]] = None,
     asr_options: Optional[dict] = None,
+    model_source: str = "huggingface",
 ) -> CohereTranscriptionPipeline:
     if language is not None:
         language = normalize_language_code(language)
@@ -485,6 +511,7 @@ def load_model(
         download_root=download_root,
         local_files_only=local_files_only,
         token=use_auth_token,
+        model_source=model_source,
     )
 
     config = CohereAsrConfig.from_pretrained(
